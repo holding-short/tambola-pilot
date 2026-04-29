@@ -65,21 +65,16 @@ def main() -> None:
     st.markdown(
         """
         <style>
-        .ticket-cell {
-            border: 1px solid #888;
-            border-radius: 6px;
-            padding: 2px;
-            min-height: 42px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background: #f8f9fb;
+        div.stButton > button {
+            min-height: 46px;
+            border-radius: 4px;
+            border: 1px solid #9ca3af;
+            font-weight: 600;
         }
-        .ticket-cell-empty {
-            border: 1px solid #d0d0d0;
-            border-radius: 6px;
-            min-height: 42px;
-            background: #ffffff;
+        div.stButton > button:disabled {
+            background: #eef2f7;
+            border: 1px dashed #c2cad6;
+            color: transparent;
         }
         </style>
         """,
@@ -97,39 +92,42 @@ def main() -> None:
         marks_set = set(existing_list)
 
         st.markdown(f"**Ticket {idx + 1}**")
-
-        for r in range(3):
-            cols = st.columns(9, gap="small")
-            for c in range(9):
-                val = ticket[r][c]
-                with cols[c]:
-                    if val is None:
-                        st.markdown("<div class='ticket-cell-empty'></div>", unsafe_allow_html=True)
-                        continue
-
-                    marked = val in marks_set
-                    btn_type = "primary" if marked else "secondary"
-                    st.markdown("<div class='ticket-cell'>", unsafe_allow_html=True)
-
-                    bid = f"cell_{pk}_{idx}_{r}_{c}_{val}"
-                    clicked = st.button(
-                        str(val),
-                        key=bid,
-                        type=btn_type,
-                        use_container_width=True,
-                    )
-                    st.markdown("</div>", unsafe_allow_html=True)
-
-                    if clicked:
-                        try:
-                            toggle_mark_on_ticket(game_code, player_key, idx, val)
-                            st.rerun()
-                        except MarkNotYetDrawnError as exc:
-                            n = exc.args[0]
-                            st.error(
-                                f"{n} hasn’t been drawn yet. Wait until this number is called."
+        with st.container(border=True):
+            for r in range(3):
+                cols = st.columns(9, gap=None)
+                for c in range(9):
+                    val = ticket[r][c]
+                    with cols[c]:
+                        if val is None:
+                            st.button(
+                                " ",
+                                key=f"empty_{pk}_{idx}_{r}_{c}",
+                                use_container_width=True,
+                                disabled=True,
                             )
-                            st.stop()
+                            continue
+
+                        marked = val in marks_set
+                        btn_type = "primary" if marked else "secondary"
+
+                        bid = f"cell_{pk}_{idx}_{r}_{c}_{val}"
+                        clicked = st.button(
+                            str(val),
+                            key=bid,
+                            type=btn_type,
+                            use_container_width=True,
+                        )
+
+                        if clicked:
+                            try:
+                                toggle_mark_on_ticket(game_code, player_key, idx, val)
+                                st.rerun()
+                            except MarkNotYetDrawnError as exc:
+                                n = exc.args[0]
+                                st.error(
+                                    f"{n} hasn’t been drawn yet. Wait until this number is called."
+                                )
+                                st.stop()
 
         matched_draws = [n for n in ticket_numbers(ticket) if n in drawn_round]
         caption_marks = len(existing_list)
