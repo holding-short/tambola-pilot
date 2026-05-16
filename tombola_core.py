@@ -66,7 +66,52 @@ def init_db() -> None:
                 UNIQUE (game_id, number),
                 FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS claims (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL,
+                player_id INTEGER NOT NULL,
+                ticket_index INTEGER NOT NULL,
+                prize_level TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                claimed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+                FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE
+            );
             """
+        )
+        claims_sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'claims'"
+        ).fetchone()
+        claims_sql = claims_sql_row["sql"] if claims_sql_row else ""
+        needs_migration = "UNIQUE (game_id, prize_level)" in claims_sql or "UNIQUE(game_id, prize_level)" in claims_sql
+        if needs_migration:
+            conn.executescript(
+                """
+                ALTER TABLE claims RENAME TO claims_old;
+
+                CREATE TABLE claims (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    game_id INTEGER NOT NULL,
+                    player_id INTEGER NOT NULL,
+                    ticket_index INTEGER NOT NULL,
+                    prize_level TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    claimed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+                    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE
+                );
+
+                INSERT INTO claims (id, game_id, player_id, ticket_index, prize_level, status, claimed_at)
+                SELECT id, game_id, player_id, ticket_index, prize_level, status, claimed_at
+                FROM claims_old;
+
+                DROP TABLE claims_old;
+                """
+            )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_active_prize "
+            "ON claims(game_id, prize_level) WHERE status IN ('pending', 'approved')"
         )
 
 
@@ -389,6 +434,145 @@ def render_ticket_html(ticket: TicketGrid, marked_numbers: Set[int], drawn_numbe
             cells.append(f"<td style='{style}'>{text}</td>")
         rows_html.append("<tr>" + "".join(cells) + "</tr>")
     return "<table style='border-collapse:collapse; margin-bottom:12px;'>" + "".join(rows_html) + "</table>"
+
+
+def check_ticket_prizes(ticket: TicketGrid, marks_set: Set[int]) -> Dict[str, bool]:
+    prizes: Dict[str, bool] = {}
+    prizes["early_five"] = len(marks_set) >= 5
+    row0 = [v for v in ticket[0] if v is not None]
+    row2 = [v for v in ticket[2] if v is not None]
+    corners = ([row0[0], row0[-1]] if row0 else []) + ([row2[0], row2[-1]] if row2 else [])
+    prizes["four_corners"] = len(corners) == 4 and all(n in marks_set for n in corners)
+    for i, label in enumerate(["first_line", "second_line", "third_line"]):
+        row_nums = [v for v in ticket[i] if v is not None]
+        prizes[label] = len(row_nums) > 0 and all(n in marks_set for n in row_nums)
+    all_nums = ticket_numbers(ticket)
+    prizes["full_house"] = len(all_nums) > 0 and all(n in marks_set for n in all_nums)
+    return prizes
+
+
+def submit_claim(game_code: str, player_name: str, ticket_idx: int, prize_level: str) -> bool:
+    init_db()
+    game_code = game_code.upper().strip()
+    player_name = player_name.strip()
+    with _conn() as conn:
+        game_id = _get_game_id(conn, game_code)
+        if game_id is None:
+            raise ValueError("Invalid game code.")
+        player_row = conn.execute(
+            "SELECT id FROM players WHERE game_id = ? AND player_name = ?",
+            (game_id, player_name),
+        ).fetchone()
+        if not player_row:
+            raise ValueError("Player not found.")
+        player_id = int(player_row["id"])
+        existing_claim = conn.execute(
+            "SELECT id, status FROM claims WHERE game_id = ? AND prize_level = ? AND status IN ('pending', 'approved')",
+            (game_id, prize_level),
+        ).fetchone()
+        if existing_claim:
+            return False
+        try:
+            conn.execute(
+                "INSERT INTO claims(game_id, player_id, ticket_index, prize_level) VALUES (?, ?, ?, ?)",
+                (game_id, player_id, ticket_idx, prize_level),
+            )
+            conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+
+def get_ticket_claims(game_code: str, player_name: str, ticket_idx: int) -> Dict[str, str]:
+    init_db()
+    game_code = game_code.upper().strip()
+    player_name = player_name.strip()
+    with _conn() as conn:
+        game_id = _get_game_id(conn, game_code)
+        if game_id is None:
+            return {}
+        player_row = conn.execute(
+            "SELECT id FROM players WHERE game_id = ? AND player_name = ?",
+            (game_id, player_name),
+        ).fetchone()
+        if not player_row:
+            return {}
+        player_id = int(player_row["id"])
+        rows = conn.execute(
+            "SELECT prize_level, status FROM claims WHERE game_id = ? AND player_id = ? AND ticket_index = ?",
+            (game_id, player_id, ticket_idx),
+        ).fetchall()
+        return {r["prize_level"]: r["status"] for r in rows}
+
+
+def get_claim_for_prize(game_code: str, prize_level: str) -> Optional[Dict]:
+    init_db()
+    game_code = game_code.upper().strip()
+    with _conn() as conn:
+        game_id = _get_game_id(conn, game_code)
+        if game_id is None:
+            return None
+        row = conn.execute(
+            "SELECT c.id, p.player_name, c.ticket_index, c.prize_level, c.status, c.claimed_at "
+            "FROM claims c JOIN players p ON c.player_id = p.id "
+            "WHERE c.game_id = ? AND c.prize_level = ? AND c.status IN ('pending', 'approved')",
+            (game_id, prize_level),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_latest_claim_for_player_prize(game_code: str, player_name: str, prize_level: str) -> Optional[Dict]:
+    init_db()
+    game_code = game_code.upper().strip()
+    player_name = player_name.strip()
+    with _conn() as conn:
+        game_id = _get_game_id(conn, game_code)
+        if game_id is None:
+            return None
+        player_row = conn.execute(
+            "SELECT id FROM players WHERE game_id = ? AND player_name = ?",
+            (game_id, player_name),
+        ).fetchone()
+        if not player_row:
+            return None
+        player_id = int(player_row["id"])
+        row = conn.execute(
+            "SELECT id, status, claimed_at FROM claims WHERE game_id = ? AND player_id = ? AND prize_level = ? ORDER BY id DESC LIMIT 1",
+            (game_id, player_id, prize_level),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_all_claims(game_code: str, status: Optional[str] = None) -> List[Dict]:
+    init_db()
+    game_code = game_code.upper().strip()
+    with _conn() as conn:
+        game_id = _get_game_id(conn, game_code)
+        if game_id is None:
+            return []
+        if status:
+            rows = conn.execute(
+                "SELECT c.id, p.player_name, c.ticket_index, c.prize_level, c.status, c.claimed_at "
+                "FROM claims c JOIN players p ON c.player_id = p.id "
+                "WHERE c.game_id = ? AND c.status = ? ORDER BY c.claimed_at",
+                (game_id, status),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT c.id, p.player_name, c.ticket_index, c.prize_level, c.status, c.claimed_at "
+                "FROM claims c JOIN players p ON c.player_id = p.id "
+                "WHERE c.game_id = ? ORDER BY c.claimed_at",
+                (game_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def resolve_claim(claim_id: int, approved: bool) -> None:
+    init_db()
+    new_status = "approved" if approved else "rejected"
+    with _conn() as conn:
+        conn.execute("UPDATE claims SET status = ? WHERE id = ?", (new_status, claim_id))
+        conn.commit()
 
 
 def render_draw_board_html(drawn_numbers: Set[int], last_drawn: Optional[int]) -> str:

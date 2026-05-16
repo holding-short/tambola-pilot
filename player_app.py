@@ -37,8 +37,8 @@ def main() -> None:
             st.error("Invalid game code. Ask admin for the active game code.")
             return
         with st.form("assign_form"):
-            ticket_count = st.slider("Assign tickets (1 to 3)", min_value=1, max_value=3, value=1)
-            assign_clicked = st.form_submit_button("Assign / Reassign My Tickets")
+            ticket_count = 1
+            assign_clicked = st.form_submit_button("Assign My Ticket")
         if assign_clicked:
             assign_tickets_for_player(game_code, player_name.strip(), ticket_count)
             st.success("Tickets assigned.")
@@ -94,7 +94,7 @@ def main() -> None:
         st.markdown(f"**Ticket {idx + 1}**")
         with st.container(border=True):
             for r in range(3):
-                cols = st.columns(9, gap=None)
+                cols = st.columns(9)
                 for c in range(9):
                     val = ticket[r][c]
                     with cols[c]:
@@ -124,11 +124,14 @@ def main() -> None:
                                 st.rerun()
                             except MarkNotYetDrawnError as exc:
                                 n = exc.args[0]
-                                st.error(
+#                                st.error(
+#                                    f"{n} hasn’t been drawn yet. Wait until this number is called."
+#                                )
+#                                st.stop()
+                                st.warning(
                                     f"{n} hasn’t been drawn yet. Wait until this number is called."
                                 )
-                                st.stop()
-
+                                st.rerun()
         matched_draws = [n for n in ticket_numbers(ticket) if n in drawn_round]
         caption_marks = len(existing_list)
         st.caption(
